@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.DS_Store
+phone-finder.config.md
+*.jsonl
+*.xlsx
