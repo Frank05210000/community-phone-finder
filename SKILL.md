@@ -28,7 +28,7 @@ description: 建立或更新台灣某地區的社區／大樓清單（含新建�
 ## 模式 2、3：先建立社區清單
 
 照 [references/discovery.md](references/discovery.md)：從政府管委會名冊、黃頁、實價登錄預售屋（新建案名稱）收集社區
-（`scripts/discover.py`），用 `scripts/merge_communities.py` 合併去重，模式 2 再和舊清單比對出「新增／可能改名／舊清單獨有」。
+（`scripts/discover.py`），用 `scripts/merge_communities.py` 合併去重，模式 2 再和舊清單比對，分出「新建案／舊清單漏列的既有社區／可能改名／舊清單獨有」（不要把舊清單沒有的都叫新增）。商業大樓、物業公司不算社區。
 **還沒交屋的建案不要找電話**（只會找到建商專線），標記「待交屋」。清單做好先給使用者看，同意後再進入下面的找電話流程。
 
 ## 找電話流程
