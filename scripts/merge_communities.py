@@ -8,6 +8,8 @@
 --old：舊清單，至少要有 name、address 欄（欄名不同請先改）
 輸出 communities.csv：可直接當作找電話流程的 targets.csv（有 id, town, name, address, households 欄）
 
+篩選：--max-age 20 只留 20 年內的社區（年份取自政府名冊的使照年份；預售建案算 0 年）；
+      --only-high-level 只留每坪單價前段的新建案
 排除：物業／保全公司、商業大樓（銀行、物流中心、商業大樓、商場、名稱只有「廣場」的……；加 --keep-commercial 可保留）
 合併：名稱鍵相同；或只多 3 字以內的前綴／後綴（建商名）；或門牌完全相同。不同期別分開。
 和舊清單比對（--old），compare_old 欄會是：
@@ -25,6 +27,7 @@ STRIP_KEY = (r'公寓大廈|公寓大夏|籌備|管理委員會|管理委員|管
 COMPANY = r'有限公司|股份|物業|保全|公寓大廈管理維護'
 COMMERCIAL = r'銀行|物流|商業大樓|商業中心|財經大樓|貿易|名店街|商場|百貨|辦公大樓|商務中心|飯店|醫院|工業城|工業區|廠房'
 SMALL = r'等\d+戶|負責人'
+ROC_NOW = __import__('time').localtime().tm_year - 1911
 ROMAN = {'I': '1', 'II': '2', 'III': '3', 'IV': '4', 'V': '5', 'VI': '6', 'VII': '7', 'VIII': '8', 'IX': '9', 'X': '10'}
 STATUS_RANK = ['有管委會', '已完工', '預售結束超過兩年，可能已交屋', '預售中或剛完工，可能尚未交屋', '']
 
@@ -99,6 +102,9 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--min-households', type=int, default=0)
     ap.add_argument('--keep-commercial', action='store_true')
+    ap.add_argument('--only-high-level', action='store_true', help='只留「高級新建案」（新建案且每坪單價在同鄉鎮前段）')
+    ap.add_argument('--max-age', type=int, help='只留屋齡在幾年內的社區（用使照或完工年份；預售建案一律算新）')
+    ap.add_argument('--keep-unknown-age', action='store_true', help='搭配 --max-age：年份不明的也保留（標記「屋齡不明」）')
     a = ap.parse_args()
 
     recs, dropped = [], Counter()
@@ -137,9 +143,25 @@ def main():
         tels = list(dict.fromkeys(x['tel'] for x in g if x.get('tel')))
         if a.min_households and hh != '' and hh < a.min_households:
             continue
+        tags = ' '.join(dict.fromkeys(x['tags'] for x in g if x.get('tags')))
+        prices = [float(x['price']) for x in g if x.get('price')]
+        if a.only_high_level and '高級新建案' not in tags:
+            continue
+        age = ''
+        reg_years = [int(x['year']) for x in g if (x.get('year') or '').isdigit() and not x.get('status', '').startswith('預售')]
+        if any(x.get('status', '').startswith('預售') for x in g):
+            age = 0
+        elif reg_years:
+            age = ROC_NOW - max(reg_years)
+        if a.max_age is not None:
+            if age == '' and not a.keep_unknown_age:
+                continue
+            if age != '' and age > a.max_age:
+                continue
         out.append(dict(id=f'C{i:04d}', town=a.town, name=names[0] if names else '', other_names=' / '.join(names[1:]),
                         address=max(addrs, key=len) if addrs else '', households=hh, year=max(years) if years else '',
                         status=status, sources=' + '.join(srcs), n_sources=len(srcs), known_tel=' / '.join(tels),
+                        age=age if age != '' else '屋齡不明', price_wan_per_ping=max(prices) if prices else '', tags=tags,
                         notes='；'.join(x['note'] for x in g if x.get('note')), compare_old='', _names=names))
 
     old = load(a.old) if a.old else []
@@ -167,11 +189,11 @@ def main():
                 rec['compare_old'] = '新建案（舊清單沒有）' if rec['status'].startswith('預售') else '既有社區（舊清單漏列）'
     for rec in out:
         rec.pop('_names')
-    for j, o in enumerate(old):
+    for j, o in enumerate(old if not (a.only_high_level or a.max_age is not None) else []):
         if j not in old_used:
             out.append(dict(id=f'OLD{j + 1:04d}', town=a.town, name=o.get('name', ''), other_names='',
                             address=o.get('address', ''), households=o.get('households', ''), year='', status='',
-                            sources='舊清單', n_sources=0, known_tel=o.get('tel', ''), notes='',
+                            sources='舊清單', n_sources=0, known_tel=o.get('tel', ''), age='', price_wan_per_ping='', tags='', notes='',
                             compare_old='舊清單獨有（來源都找不到）'))
 
     with open(a.out, 'w', newline='', encoding='utf-8-sig') as fh:

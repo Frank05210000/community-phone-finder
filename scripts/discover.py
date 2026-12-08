@@ -1,8 +1,9 @@
 """建立／更新社區清單：從公開來源收集某個鄉鎮市區的社區名稱。
 
 子指令:
-  presale   內政部實價登錄「預售屋」資料，取出建案名稱（近幾年的新社區）
-            python discover.py presale --county T --town 屏東市 --from 110S1 --out presale.csv
+  presale   內政部實價登錄「預售屋」資料，取出建案名稱（近幾年的新社區），並算每坪單價中位數（扣除車位）；
+            同鄉鎮排前 --top-pct%（預設 20）的標記為「高級新建案」
+            python discover.py presale --county T --town 屏東市 --from 110S1 --out presale.csv [--top-pct 20]
             （county 是實價登錄的縣市代碼，例如 A 臺北市、B 臺中市、E 高雄市、N 彰化縣、T 屏東縣，
               完整對照見 references/discovery.md）
   sold      實價登錄「成屋買賣」資料，找有管理組織的大樓／華廈地址範圍與完工年份（沒有名稱，用來補漏）
@@ -20,11 +21,12 @@ import io
 import json
 import random
 import re
+import statistics
 import time
 import urllib.request
 
 UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
-FIELDS = ['source', 'name', 'address', 'households', 'year', 'status', 'tel', 'url', 'note']
+FIELDS = ['source', 'name', 'address', 'households', 'year', 'status', 'tel', 'url', 'note', 'price', 'deals', 'tags']
 RES_TYPES = ('住宅大樓', '華廈', '公寓', '套房')
 
 
@@ -67,6 +69,18 @@ def roc_year(d):
     return d[:-4] if d and len(d) >= 6 else ''
 
 
+def unit_price(r):
+    """每坪單價（萬元），扣掉車位的價格與面積；資料不全或面積太小回傳 None。"""
+    try:
+        total = float(r['總價元']) - float(r.get('車位總價元') or 0)
+        area = float(r['建物移轉總面積平方公尺']) - float(r.get('車位移轉總面積平方公尺') or 0)
+    except (KeyError, ValueError):
+        return None
+    if area < 20 or total <= 0:
+        return None
+    return total / (area / 3.30579) / 10000
+
+
 def presale_status(last):
     """預售成交停了兩年以上，多半已完工交屋；否則可能還在蓋。"""
     now = time.localtime()
@@ -79,7 +93,7 @@ def presale_status(last):
 
 def cmd_presale(a):
     agg = collections.defaultdict(lambda: dict(n=0, addr=collections.Counter(), types=collections.Counter(),
-                                               floors=collections.Counter(), first='9999999', last='0'))
+                                               floors=collections.Counter(), first='9999999', last='0', prices=[]))
     for s, r in lvr_rows(a.county, 'B', a.start, a.end):
         if r['鄉鎮市區'] != a.town or not r.get('建案名稱'):
             continue
@@ -91,12 +105,27 @@ def cmd_presale(a):
         g['types'][r['建物型態']] += 1
         g['floors'][r['總樓層數']] += 1
         g['first'], g['last'] = min(g['first'], r['交易年月日']), max(g['last'], r['交易年月日'])
+        p = unit_price(r)
+        if p:
+            g['prices'].append(p)
     out = [dict(source='實價登錄預售', name=k, address=v['addr'].most_common(1)[0][0], households='',
                 year=roc_year(v['last']), status=presale_status(v['last']),
                 tel='', url='https://lvr.land.moi.gov.tw/',
                 note=f"{v['types'].most_common(1)[0][0]}，{v['floors'].most_common(1)[0][0]}，"
-                     f"預售成交 {v['n']} 筆（{v['first']}～{v['last']}）")
+                     f"預售成交 {v['n']} 筆（{v['first']}～{v['last']}）",
+                price=round(statistics.median(v['prices']), 1) if v['prices'] else '',
+                deals=len(v['prices']), tags='')
            for k, v in agg.items()]
+    # 高級新建案：同一鄉鎮的預售大樓／華廈裡，每坪單價排前 top_pct%（至少 3 筆成交才列入排名）
+    ranked = sorted((o['price'] for o in out if o['price'] != '' and o['deals'] >= 3))
+    if ranked:
+        cut = ranked[min(len(ranked) - 1, int(len(ranked) * (1 - a.top_pct / 100)))]
+        town_median = statistics.median(ranked)
+        for o in out:
+            if o['price'] != '' and o['deals'] >= 3 and o['price'] >= cut:
+                o['tags'] = '高級新建案'
+        print(f'{a.town} 預售建案 {len(ranked)} 個（≥3 筆），每坪中位數 {town_median:.1f} 萬，'
+              f'前 {a.top_pct}% 門檻 {cut:.1f} 萬，高級新建案 {sum(1 for o in out if o["tags"])} 個')
     return out
 
 
@@ -156,6 +185,8 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     for name in ('presale', 'sold'):
         s = sub.add_parser(name)
+        if name == 'presale':
+            s.add_argument('--top-pct', type=float, default=20, help='每坪單價排前幾 %% 算「高級新建案」，預設 20')
         s.add_argument('--county', required=True)
         s.add_argument('--town', required=True)
         s.add_argument('--from', dest='start', default='110S1')
